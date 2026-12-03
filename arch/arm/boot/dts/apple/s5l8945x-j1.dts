@@ -162,6 +162,59 @@
 		clock-frequency = <24000000>;
 	};
 
+	/*
+	 * The buttons, from the ADT's /buttons (13G37, J2A; J1's is the same
+	 * block): function-button_<name> = <&gpio 'GPIO' pin 0>, where the pin is
+	 * port << 8 | bit and the GPIO is port * 8 + bit, which the node's own
+	 * interrupts list confirms (hold 0x25, menu 0x24, volup 0x38, voldown
+	 * 0x32, ringerab 0x3). All read low while pressed, as on the P105.
+	 * Codes as there: KEY_HOMEPAGE 172, KEY_POWER 116, KEY_VOLUMEUP 115,
+	 * KEY_VOLUMEDOWN 114. The hall-effect sensor (the cover) is a PMU input
+	 * and is left out.
+	 */
+	gpio-keys {
+		compatible = "gpio-keys";
+		autorepeat;
+
+		home {
+			label = "Home";
+			gpios = <&gpio 36 1>;
+			linux,code = <172>;
+			debounce-interval = <20>;
+		};
+		hold {
+			label = "Hold";
+			gpios = <&gpio 37 1>;
+			linux,code = <116>;
+			debounce-interval = <20>;
+		};
+		volume-up {
+			label = "Volume Up";
+			gpios = <&gpio 56 1>;
+			linux,code = <115>;
+			debounce-interval = <20>;
+		};
+		volume-down {
+			label = "Volume Down";
+			gpios = <&gpio 50 1>;
+			linux,code = <114>;
+			debounce-interval = <20>;
+		};
+	};
+
+	/* ADT ringerab: the side switch, low with the orange mark showing (silent),
+	 * as on the P105. */
+	gpio-keys-switch {
+		compatible = "gpio-keys";
+
+		side-switch {
+			label = "Side Switch";
+			gpios = <&gpio 3 1>;
+			linux,code = <113>;	/* KEY_MUTE, held while on silent */
+			debounce-interval = <50>;
+		};
+	};
+
 	soc: soc@30000000 {
 		compatible = "simple-bus";
 		#address-cells = <1>;
