@@ -156,6 +156,36 @@
 		};
 	};
 
+	/*
+	 * The L2: a PL310 (CACHE_ID 0x4100c4c5, 1 MB, 16 ways; AUX 0x02070000 as
+	 * iBoot leaves it) and Apple's CIF beside it (ADT pl310 reg[1]), which
+	 * mach-apple/apple.c programs before the enable bit for any
+	 * "arm,pl310-cache" node. iBoot leaves the L2 OFF here too (CTRL 0, both
+	 * latencies at the reset 0x777, read from Linux 2026-12-04): everything
+	 * past the 32 KB L1 went to DRAM (80-240 ns, memcpy 340 MB/s).
+	 *
+	 * The J1 and J2A ADTs have the P105's values but for the data RAM: tag and
+	 * data latency 0x110 each, i.e. <2 2 1> in cycles (the A5's data RAM is
+	 * 0x120); auxiliary-features 0x72100000 and power-features 0x2. The rest
+	 * is the P105's: shared-override, full-line-of-zeros off (with it on, two
+	 * A5 cores under load froze), dynamic clock gating without standby. The
+	 * ADT's prefetch-features (0x30000000: data and instruction prefetch) are
+	 * left for later, as on the P105.
+	 */
+	l2: cache-controller@3e000000 {
+		compatible = "arm,pl310-cache";
+		reg = <0x3e000000 0x1000>, <0x3fd00000 0x2000>;
+		cache-unified;
+		cache-level = <2>;
+		arm,tag-latency = <2 2 1>;
+		arm,data-latency = <2 2 1>;
+		arm,shared-override;
+		arm,full-line-zero-disable;
+		arm,dynamic-clock-gating = <1>;
+		arm,standby-mode = <0>;
+		status = "okay";
+	};
+
 	uart_clk: clock-24000000 {
 		compatible = "fixed-clock";
 		#clock-cells = <0>;
