@@ -43,6 +43,7 @@
  * only: no program_page and no erase_block, so the disk is read-only.
  */
 
+#include <linux/debugfs.h>
 #include <linux/delay.h>
 #include <linux/fs.h>
 #include <linux/io.h>
@@ -140,6 +141,9 @@ struct ro {
 	u8 stream_lane, stream_slc;
 	u32 stream_first, stream_count, stream_cached;
 	u8 *stream_rec;
+	/* debugfs: SFTL page reads, errors, time reading, the slowest one, time waiting for the lock */
+	struct dentry *dbg;
+	u64 st_reads, st_errors, st_ns, st_max_ns, st_wait_ns;
 };
 
 static int ro_wait(struct ro *ro, void __iomem *base, u32 off, u32 mask, u32 want)
@@ -1010,13 +1014,16 @@ static int ro_ppn_read(void *priv, unsigned int bus, unsigned int cau, unsigned 
 		       unsigned int page, bool context, u8 *data, u8 *oob, u8 *status)
 {
 	struct ro *ro = priv;
+	u64 t0, t1, ns;
 	int ret;
 
 	if (bus > 1 || cau > 3 || !data || !oob || !status)
 		return -EINVAL;
 	memset(data, 0, J2A_DATA);
 	memset(oob, 0, J2A_OOB);
+	t0 = ktime_get_ns();
 	mutex_lock(&ro->lock);
+	t1 = ktime_get_ns();
 	ret = ro_lane_page(ro, bus + 2 * cau, context, block, page, ro_mtd_raw, status);
 	if (!ret) {
 		if (*status == PPN_ST_GOOD || *status == PPN_ST_REFRESH ||
@@ -1025,6 +1032,12 @@ static int ro_ppn_read(void *priv, unsigned int bus, unsigned int cau, unsigned 
 		else if (*status != 0x45)
 			ret = -EIO;
 	}
+	ns = ktime_get_ns() - t1;
+	ro->st_reads++;
+	ro->st_errors += !!ret;
+	ro->st_ns += ns;
+	ro->st_max_ns = max(ro->st_max_ns, ns);
+	ro->st_wait_ns += t1 - t0;
 	mutex_unlock(&ro->lock);
 	return ret;
 }
@@ -1210,6 +1223,12 @@ static int ro_probe(struct platform_device *pdev)
 	ret = misc_register(&ro->misc);
 	if (ret)
 		return ret;
+	ro->dbg = debugfs_create_dir("apple-h2fmi-ro", NULL);
+	debugfs_create_u64("reads", 0444, ro->dbg, &ro->st_reads);
+	debugfs_create_u64("errors", 0444, ro->dbg, &ro->st_errors);
+	debugfs_create_u64("read_ns", 0444, ro->dbg, &ro->st_ns);
+	debugfs_create_u64("read_max_ns", 0444, ro->dbg, &ro->st_max_ns);
+	debugfs_create_u64("lock_wait_ns", 0444, ro->dbg, &ro->st_wait_ns);
 	/* Only with the DT opt-in: bring the bus up now and publish read-only MTDs. */
 	if (of_property_read_bool(pdev->dev.of_node, "orchard,register-mtd")) {
 		ret = ro_mtd_init(ro);
@@ -1229,6 +1248,7 @@ static void ro_remove(struct platform_device *pdev)
 {
 	struct ro *ro = platform_get_drvdata(pdev);
 
+	debugfs_remove_recursive(ro->dbg);
 	misc_deregister(&ro->misc);
 }
 
