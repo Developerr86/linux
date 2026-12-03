@@ -33,6 +33,46 @@
 	 * CE0 and CE1 on both buses, 8 KiB pages).  Other capacities populate
 	 * other CEs, and addressing an absent CE wedges the FMC (P105).
 	 */
+	/*
+	 * The GPU's two power states, as on the A5: GFX_SYS-CLK and GFX-CLK are
+	 * device-clocks indices 9 and 10 in the J2A's ADT (/arm-io/pmgr, 44-byte
+	 * entries), so PMGR + 0x1000 + index * 4. Read from Linux, both 0x300
+	 * (off) before anything asks for them. The SGX's own gate (id 0x5e) has
+	 * no register; these are its parents.
+	 */
+	gfx_sys_ps: gfx-sys-ps@f101024 {
+		compatible = "apple,s5l8940x-pmgr-clk-gate";
+		#clock-cells = <0>;
+		reg = <0xf101024 0x4>;
+		clocks = <&uart_clk>;
+		clock-output-names = "gfx_sys_ps";
+	};
+
+	gfx_ps: gfx-ps@f101028 {
+		compatible = "apple,s5l8940x-pmgr-clk-gate";
+		#clock-cells = <0>;
+		reg = <0xf101028 0x4>;
+		clocks = <&uart_clk>;
+		clock-output-names = "gfx_ps";
+	};
+
+	/*
+	 * PowerVR SGX543MP4 (ADT /arm-io/sgx: "gpu,s5l8945x", "gpu,s5l8940x"):
+	 * the A5's register window and interrupt (six 16 KiB banks, 0 broadcast
+	 * and write-only, 1 the master, 2 + n core n; AIC 49). apple-sgx reads the
+	 * core count from CORE_ID. Its microkernel offsets are the A5's (iOS 8.4.1);
+	 * until the J2A has its own, boot with apple_sgx.autoboot=0. BRN 31195's
+	 * SLC bypass is kept, as on the P105: the conservative setting.
+	 */
+	sgx: gpu@5100000 {
+		compatible = "apple,s5l8940x-sgx";
+		reg = <0x5100000 0x18000>;
+		interrupts = <49>;
+		clocks = <&gfx_sys_ps>, <&gfx_ps>;
+		clock-names = "gfx_sys", "gfx";
+		apple,brn-31195;
+	};
+
 	nand_ro: flash-controller@1200000 {
 		compatible = "orchard,s5l8945x-fmi-ro-probe";
 		reg = <0x1200000 0x1000>,	/* FMI0 */
