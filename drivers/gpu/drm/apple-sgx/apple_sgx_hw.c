@@ -2037,7 +2037,13 @@ static int sgx_fb_copy_safe(struct apple_sgx *sgx, u32 sx, u32 sy, u32 dx, u32 d
 
 /* fbcon on the GPU: simplefb's operations, with fills and copies replaced;
  * whatever the engine cannot do goes back to simplefb's (CPU) versions. */
+#if IS_BUILTIN(CONFIG_DRM_APPLE_SGX)
 extern struct fb_info *registered_fb[FB_MAX];	/* fbmem.c; both built in */
+#define SGX_FBCON_INFO()	registered_fb[0]
+#else
+/* registered_fb is not exported: as a module, fbcon stays on the CPU */
+#define SGX_FBCON_INFO()	NULL
+#endif
 static struct apple_sgx *sgx_fbcon;
 static struct fb_ops sgx_fbcon_ops;
 static const struct fb_ops *sgx_fbcon_cpu;
@@ -2063,7 +2069,7 @@ static void sgx_fbcon_copyarea(struct fb_info *info, const struct fb_copyarea *a
 
 static void sgx_fbcon_hook(struct apple_sgx *sgx)
 {
-	struct fb_info *info = registered_fb[0];
+	struct fb_info *info = SGX_FBCON_INFO();
 
 	if (sgx->fb_hooked || !sgx->fb_w || !info || info->fix.smem_start != sgx->fb_pa)
 		return;
