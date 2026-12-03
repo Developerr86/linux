@@ -88,6 +88,19 @@
  * looked at in each update */
 static bool direct_scanout = true;
 module_param(direct_scanout, bool, 0644);
+
+/*
+ * A panel scanned out on its side (the iPad 3's: 2048 x 1536 for a portrait
+ * screen) is presented upright when the simple-framebuffer node says how it
+ * is turned, with simpledrm's "rotation": 90 puts the upright pixel (x, y)
+ * at scanout (width - 1 - y, x), which is DRM_MODE_ROTATE_270 by
+ * drm_rect_rotate(), and 270 the other way.  zoom 2 presents it at half size
+ * and the copies scale it back: a quarter of the pixels to draw for a
+ * compositor rendering on the CPU.
+ */
+static unsigned int zoom = 1;
+module_param(zoom, uint, 0444);
+MODULE_PARM_DESC(zoom, "present the screen at 1/zoom size, the copies enlarging it (1 or 2)");
 MODULE_PARM_DESC(direct_scanout,
 		 "show a flip to a contiguous buffer by moving the display's base, not copying it");
 
@@ -117,6 +130,11 @@ struct apple_sgx_kms {
 	u32 ov_pitch, ov_w, ov_h;
 	unsigned int ov_n;
 	struct drm_rect ov_rects[APPLE_SGX_OVERLAY_MAX_RECTS];
+
+	/* how the panel is turned under the upright mode (DRM_MODE_ROTATE_*, 0:
+	 * not), and the copies' scale; with either, the plane's own rotation is
+	 * fixed at 0 */
+	unsigned int turn, zoom;
 };
 
 static const u32 sgx_kms_formats[] = { DRM_FORMAT_XRGB8888, DRM_FORMAT_ARGB8888 };
@@ -152,10 +170,12 @@ static enum drm_mode_status sgx_kms_mode_valid(struct drm_simple_display_pipe *p
 static int sgx_kms_check(struct drm_simple_display_pipe *pipe,
 			 struct drm_plane_state *plane_state, struct drm_crtc_state *crtc_state)
 {
+	struct apple_sgx_kms *kms = container_of(pipe, struct apple_sgx_kms, pipe);
+
 	/* a pan across has to keep the copies' alignment -- down too, turned
 	 * a quarter (the screen's x is then the framebuffer's y) */
 	if (plane_state->fb && ((plane_state->src.x1 >> 16) % SGX_KMS_ALIGN_PX ||
-				(drm_rotation_90_or_270(plane_state->rotation) &&
+				(drm_rotation_90_or_270(plane_state->rotation | kms->turn) &&
 				 (plane_state->src.y1 >> 16) % SGX_KMS_ALIGN_PX)))
 		return -EINVAL;
 	return 0;
@@ -213,7 +233,8 @@ static void sgx_kms_show(struct apple_sgx_kms *kms, const struct drm_plane_state
 			 const struct drm_rect *clip)
 {
 	struct drm_framebuffer *fb = state->fb;
-	unsigned int rot = ilog2(state->rotation & DRM_MODE_ROTATE_MASK);
+	unsigned int turn = kms->turn ?: state->rotation & DRM_MODE_ROTATE_MASK;
+	unsigned int rot = ilog2(turn);
 	u32 sx = state->src.x1 >> 16, sy = state->src.y1 >> 16;
 	u32 sw = drm_rect_width(&state->src) >> 16, sh = drm_rect_height(&state->src) >> 16;
 	struct drm_rect src = DRM_RECT_INIT(sx, sy, sw, sh), r = *clip, on;
@@ -229,14 +250,16 @@ static void sgx_kms_show(struct apple_sgx_kms *kms, const struct drm_plane_state
 	}
 	if (!drm_rect_intersect(&r, &src))
 		return;
-	/* where it lands: the plane's source turned onto the screen */
+	/* where it lands: the plane's source turned onto the screen, scaled */
 	on = r;
 	drm_rect_translate(&on, -sx, -sy);
-	drm_rect_rotate(&on, sw, sh, state->rotation & DRM_MODE_ROTATE_MASK);
+	drm_rect_rotate(&on, sw, sh, turn);
 	va = apple_sgx_bo_va(fb->obj[0]) + fb->offsets[0] + r.y1 * fb->pitches[0] + r.x1 * 4;
 	ret = apple_sgx_fb_show(kms->sgx, va, fb->pitches[0] / 4, drm_rect_width(&r),
-				drm_rect_height(&r), on.x1, on.y1, rot,
-				sgx_kms_over(kms, state, &r, &over) ? &over : NULL);
+				drm_rect_height(&r), on.x1 * kms->zoom, on.y1 * kms->zoom,
+				kms->zoom, rot,
+				!kms->turn && kms->zoom == 1 && sgx_kms_over(kms, state, &r, &over) ?
+				&over : NULL);
 	if (ret)
 		drm_err_ratelimited(fb->dev, "the 2D engine's copy to the screen: %d\n", ret);
 }
@@ -259,7 +282,8 @@ static bool sgx_kms_direct(struct apple_sgx_kms *kms, const struct drm_plane_sta
 	struct apple_sgx *sgx = kms->sgx;
 	struct drm_framebuffer *fb = state->fb;
 
-	if (!READ_ONCE(direct_scanout) || !kms->clcd || !apple_sgx_bo_contig(fb->obj[0], pa) ||
+	if (!READ_ONCE(direct_scanout) || !kms->clcd || kms->turn || kms->zoom != 1 ||
+	    !apple_sgx_bo_contig(fb->obj[0], pa) ||
 	    (state->rotation & DRM_MODE_ROTATE_MASK) != DRM_MODE_ROTATE_0 ||
 	    state->src.x1 || state->src.y1 || drm_rect_width(&state->src) >> 16 != sgx->fb_w ||
 	    drm_rect_height(&state->src) >> 16 != sgx->fb_h ||
@@ -666,7 +690,9 @@ int apple_sgx_kms_init(struct drm_device *drm, struct apple_sgx *sgx)
 {
 	struct apple_sgx_kms *kms;
 	struct drm_display_mode *m;
+	struct device_node *np;
 	struct resource fb;
+	u32 turned = 0, w, h;
 	int ret;
 
 	ret = apple_sgx_fb_find(sgx, &fb);
@@ -676,6 +702,24 @@ int apple_sgx_kms_init(struct drm_device *drm, struct apple_sgx *sgx)
 	if (!kms)
 		return -ENOMEM;
 	kms->sgx = sgx;
+
+	/* the panel's turn, as simpledrm reads it, and the zoom */
+	np = of_find_compatible_node(NULL, NULL, "simple-framebuffer");
+	if (np) {
+		of_property_read_u32(np, "rotation", &turned);
+		of_node_put(np);
+	}
+	kms->turn = turned == 90 ? DRM_MODE_ROTATE_270 : turned == 270 ? DRM_MODE_ROTATE_90 : 0;
+	w = kms->turn ? sgx->fb_h : sgx->fb_w;
+	h = kms->turn ? sgx->fb_w : sgx->fb_h;
+	kms->zoom = 1;
+	if (zoom == 2 && !(w % (2 * SGX_KMS_ALIGN_PX)) && !(h % (2 * SGX_KMS_ALIGN_PX))) {
+		kms->zoom = 2;
+		w /= 2;
+		h /= 2;
+	} else if (zoom != 1) {
+		drm_warn(drm, "zoom %u is not 1, or 2 on a screen that halves; ignored\n", zoom);
+	}
 	ret = drmm_mutex_init(drm, &kms->ov_lock);
 	if (ret)
 		return ret;
@@ -683,17 +727,17 @@ int apple_sgx_kms_init(struct drm_device *drm, struct apple_sgx *sgx)
 	/* the one mode: the framebuffer's size, a 60 Hz refresh with token
 	 * blanking (nothing is programmed from it) */
 	m = &kms->mode;
-	m->hdisplay = sgx->fb_w;
-	m->hsync_start = sgx->fb_w + 8;
-	m->hsync_end = sgx->fb_w + 16;
-	m->htotal = sgx->fb_w + 32;
-	m->vdisplay = sgx->fb_h;
-	m->vsync_start = sgx->fb_h + 2;
-	m->vsync_end = sgx->fb_h + 4;
-	m->vtotal = sgx->fb_h + 8;
+	m->hdisplay = w;
+	m->hsync_start = w + 8;
+	m->hsync_end = w + 16;
+	m->htotal = w + 32;
+	m->vdisplay = h;
+	m->vsync_start = h + 2;
+	m->vsync_end = h + 4;
+	m->vtotal = h + 8;
 	m->clock = DIV_ROUND_UP(m->htotal * m->vtotal * 60, 1000);
-	m->width_mm = sgx->fb_w * SGX_KMS_UM_PER_PX / 1000;
-	m->height_mm = sgx->fb_h * SGX_KMS_UM_PER_PX / 1000;
+	m->width_mm = w * kms->zoom * SGX_KMS_UM_PER_PX / 1000;
+	m->height_mm = h * kms->zoom * SGX_KMS_UM_PER_PX / 1000;
 	m->type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED;
 	drm_mode_set_name(m);
 
@@ -701,8 +745,8 @@ int apple_sgx_kms_init(struct drm_device *drm, struct apple_sgx *sgx)
 	if (ret)
 		return ret;
 	/* (the screen on its side, M41: 1024 x 768 buffers too) */
-	drm->mode_config.min_width = min(sgx->fb_w, sgx->fb_h);
-	drm->mode_config.min_height = min(sgx->fb_w, sgx->fb_h);
+	drm->mode_config.min_width = min(w, h);
+	drm->mode_config.min_height = min(w, h);
 	drm->mode_config.max_width = SGX_KMS_MAX_SIZE;
 	drm->mode_config.max_height = SGX_KMS_MAX_SIZE;
 	drm->mode_config.preferred_depth = 24;
@@ -728,8 +772,10 @@ int apple_sgx_kms_init(struct drm_device *drm, struct apple_sgx *sgx)
 	if (ret)
 		return ret;
 	drm_plane_enable_fb_damage_clips(&kms->pipe.plane);
-	/* (M41) the screen turned: the copies are */
+	/* (M41) the screen turned: the copies are.  A panel presented upright or
+	 * zoomed has its turn here already; the plane's own stays at 0. */
 	ret = drm_plane_create_rotation_property(&kms->pipe.plane, DRM_MODE_ROTATE_0,
+						 kms->turn || kms->zoom != 1 ? DRM_MODE_ROTATE_0 :
 						 DRM_MODE_ROTATE_0 | DRM_MODE_ROTATE_90 |
 						 DRM_MODE_ROTATE_180 | DRM_MODE_ROTATE_270);
 	if (ret)
@@ -750,7 +796,8 @@ int apple_sgx_kms_init(struct drm_device *drm, struct apple_sgx *sgx)
 	if (sgx->debugfs)
 		debugfs_create_file("screen", 0400, sgx->debugfs, kms, &sgx_kms_screen_fops);
 	sgx->kms = kms;
-	drm_info(drm, "screen: %ux%u at %pa, through the 2D engine%s\n", sgx->fb_w, sgx->fb_h,
-		 &fb.start, kms->clcd ? " or the display's layer base" : "");
+	drm_info(drm, "screen: %ux%u at %pa, through the 2D engine%s; presented %ux%u (turn %u, zoom %u)\n",
+		 sgx->fb_w, sgx->fb_h, &fb.start, kms->clcd ? " or the display's layer base" : "",
+		 w, h, kms->turn ? 90 * ilog2(kms->turn) : 0, kms->zoom);
 	return 0;
 }

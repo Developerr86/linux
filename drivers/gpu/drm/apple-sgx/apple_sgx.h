@@ -224,6 +224,7 @@ struct apple_sgx_over {
 	u32 x, y, dw, dh;	/* where it lands in the copy's box, turned */
 };
 int apple_sgx_fb_show(struct apple_sgx *sgx, u32 va, u32 stride, u32 w, u32 h, u32 x, u32 y,
+		      unsigned int zoom,
 		      unsigned int rot, const struct apple_sgx_over *over);
 /* until the 2D engine has no job running -- fb_show's copies are queued,
  * not waited for (sleeps); -EIO: the engine is out of service */

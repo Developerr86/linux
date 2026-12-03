@@ -1984,15 +1984,21 @@ static int sgx_fb_copy(struct apple_sgx *sgx, u32 sx, u32 sy, u32 dx, u32 dy, u3
 /* The render node's screen (apple_sgx_kms.c): a w x h rectangle of a
  * linear BGRA surface -- va its first pixel, stride in pixels -- onto the
  * screen at x, y, turned rot quarter turns anticlockwise (h x w on the
- * screen for an odd number).  Queued, once the copy before is done: the
- * surface must stay until apple_sgx_blt_sync() says so. */
+ * screen for an odd number) and zoom times as large: the job's quad covers
+ * the destination and samples the whole source, so a larger destination is
+ * the source scaled.  Queued, once the copy before is done: the surface must
+ * stay until apple_sgx_blt_sync() says so. */
 int apple_sgx_fb_show(struct apple_sgx *sgx, u32 va, u32 stride, u32 w, u32 h, u32 x, u32 y,
-		      unsigned int rot, const struct apple_sgx_over *over)
+		      unsigned int zoom, unsigned int rot, const struct apple_sgx_over *over)
 {
 	struct sgx_surf s = { .va = va, .w = w, .h = h, .stride = stride }, d;
 
 	if (rot & 1)
 		swap(w, h);
+	if (!zoom || (over && zoom != 1))
+		return -EINVAL;
+	w *= zoom;
+	h *= zoom;
 	if (!sgx_fb_rect_ok(sgx, x, y, w, h))
 		return -EINVAL;
 	if (over && (!over->dw || !over->dh || over->x + over->dw > w || over->y + over->dh > h))
