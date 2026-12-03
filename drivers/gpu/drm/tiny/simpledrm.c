@@ -23,6 +23,7 @@
 #include <drm/drm_gem_atomic_helper.h>
 #include <drm/drm_gem_framebuffer_helper.h>
 #include <drm/drm_gem_shmem_helper.h>
+#include <drm/drm_debugfs.h>
 #include <drm/drm_managed.h>
 #include <drm/drm_modeset_helper_vtables.h>
 #include <drm/drm_panic.h>
@@ -251,6 +252,9 @@ struct simpledrm_device {
 	unsigned int scan_width, scan_height;
 	unsigned int zoom;
 	u32 *row;
+
+	/* debugfs simpledrm_copy: plane updates, damage rectangles, their pixels and the time spent copying */
+	u64 stat_commits, stat_rects, stat_pixels, stat_ns, stat_max_ns;
 
 	/* memory management */
 	struct iosys_map screen_base;
@@ -700,6 +704,7 @@ static void simpledrm_primary_plane_helper_atomic_update(struct drm_plane *plane
 	struct simpledrm_device *sdev = simpledrm_device_of_dev(dev);
 	struct drm_atomic_helper_damage_iter iter;
 	struct drm_rect damage;
+	u64 t0, ns;
 	int ret, idx;
 
 	ret = drm_gem_fb_begin_cpu_access(fb, DMA_FROM_DEVICE);
@@ -709,6 +714,8 @@ static void simpledrm_primary_plane_helper_atomic_update(struct drm_plane *plane
 	if (!drm_dev_enter(dev, &idx))
 		goto out_drm_gem_fb_end_cpu_access;
 
+	t0 = ktime_get_ns();
+
 	drm_atomic_helper_damage_iter_init(&iter, old_plane_state, plane_state);
 	drm_atomic_for_each_plane_damage(&iter, &damage) {
 		struct drm_rect dst_clip = plane_state->dst;
@@ -717,6 +724,8 @@ static void simpledrm_primary_plane_helper_atomic_update(struct drm_plane *plane
 		if (!drm_rect_intersect(&dst_clip, &damage))
 			continue;
 
+		sdev->stat_rects++;
+		sdev->stat_pixels += (u64)drm_rect_width(&damage) * drm_rect_height(&damage);
 		if (sdev->rotation) {
 			/* only the native format is offered when rotated */
 			if (fb->format != sdev->format || shadow_plane_state->data[0].is_iomem)
@@ -731,6 +740,10 @@ static void simpledrm_primary_plane_helper_atomic_update(struct drm_plane *plane
 			    fb, &damage, &shadow_plane_state->fmtcnv_state);
 	}
 
+	ns = ktime_get_ns() - t0;
+	sdev->stat_commits++;
+	sdev->stat_ns += ns;
+	sdev->stat_max_ns = max(sdev->stat_max_ns, ns);
 	drm_dev_exit(idx);
 out_drm_gem_fb_end_cpu_access:
 	drm_gem_fb_end_cpu_access(fb, DMA_FROM_DEVICE);
@@ -853,6 +866,18 @@ static struct drm_display_mode simpledrm_mode(unsigned int width,
 	};
 
 	return mode;
+}
+
+static int simpledrm_debugfs_copy(struct seq_file *m, void *data)
+{
+	struct drm_debugfs_entry *entry = m->private;
+	struct simpledrm_device *sdev = simpledrm_device_of_dev(entry->dev);
+
+	seq_printf(m, "commits %llu\nrects %llu\npixels %llu\nns %llu\nmax_ns %llu\n",
+		   sdev->stat_commits, sdev->stat_rects, sdev->stat_pixels, sdev->stat_ns,
+		   sdev->stat_max_ns);
+	seq_printf(m, "rotation %u\nzoom %u\n", sdev->rotation, sdev->zoom);
+	return 0;
 }
 
 static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
@@ -1118,6 +1143,7 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
 		return ERR_PTR(ret);
 
 	drm_mode_config_reset(dev);
+	drm_debugfs_add_file(dev, "simpledrm_copy", simpledrm_debugfs_copy, NULL);
 
 	return sdev;
 }
