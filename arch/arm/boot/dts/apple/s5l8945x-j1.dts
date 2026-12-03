@@ -170,7 +170,7 @@
 	 * is the P105's: shared-override, full-line-of-zeros off (with it on, two
 	 * A5 cores under load froze), dynamic clock gating without standby. The
 	 * ADT's prefetch-features (0x30000000: data and instruction prefetch) are
-	 * left for later, as on the P105.
+	 * set below.
 	 */
 	l2: cache-controller@3e000000 {
 		compatible = "arm,pl310-cache";
@@ -185,6 +185,10 @@
 		arm,full-line-zero-disable;
 		arm,dynamic-clock-gating = <1>;
 		arm,standby-mode = <0>;
+		/* the ADT's prefetch-features 0x30000000: data (bit 28) and
+		 * instruction (bit 29) prefetch, as iOS runs the L2 */
+		prefetch-data = <1>;
+		prefetch-instr = <1>;
 		status = "okay";
 	};
 
