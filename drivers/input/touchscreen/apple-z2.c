@@ -17,6 +17,7 @@
 #include <linux/firmware.h>
 #include <linux/gpio/consumer.h>
 #include <linux/regulator/consumer.h>
+#include <linux/debugfs.h>
 #include <linux/input.h>
 #include <linux/input/mt.h>
 #include <linux/input/touchscreen.h>
@@ -90,6 +91,9 @@ struct hx_touch_data {
     struct work_struct boot_work;
     struct delayed_work lost_work;
     unsigned lost_frame;
+    /* debugfs: frames that grew and were asked for again, failed reads, lifts after a lost frame */
+    struct dentry *dbg;
+    unsigned ngrown, nfailed, nlifted;
     const char *firmware_name;
     u32 execute_addr;
     u32 cal_addr;
@@ -301,6 +305,7 @@ static int hx_touch_read_report(struct hx_touch_data *hxt)
             if(tries < 3 && r[1] == seq && plen + 5 > n &&
                !((r[0] + r[1] + r[2] + r[3] + r[4]) & 0xff)) {
                 hxt->nretries++;
+                hxt->ngrown++;
                 continue;
             }
             break;
@@ -337,6 +342,7 @@ static void hx_touch_read_all_reports(struct hx_touch_data *hxt)
     for(i = 0; i < 16; i++) {
         ret = hx_touch_read_report(hxt);
         if(ret && ret != -ENOENT) {
+            hxt->nfailed++;
             hxt->lost_frame = hxt->nframes;
             mod_delayed_work(system_wq, &hxt->lost_work, msecs_to_jiffies(HXT_LOST_FRAME_MS));
         }
@@ -366,9 +372,28 @@ static void hx_touch_lost_work(struct work_struct *work)
         }
         input_mt_sync_frame(hxt->input_dev);
         input_sync(hxt->input_dev);
+        hxt->nlifted++;
         dev_dbg(&hxt->spi->dev, "frame lost, contacts lifted\n");
     }
     mutex_unlock(&hxt->mutex);
+}
+
+static void hx_touch_debugfs_remove(void *data)
+{
+    struct hx_touch_data *hxt = data;
+
+    debugfs_remove_recursive(hxt->dbg);
+}
+
+static void hx_touch_debugfs_init(struct hx_touch_data *hxt)
+{
+    hxt->dbg = debugfs_create_dir("apple-z2", NULL);
+    debugfs_create_u32("irqs", 0444, hxt->dbg, &hxt->nirq);
+    debugfs_create_u32("frames", 0444, hxt->dbg, &hxt->nframes);
+    debugfs_create_u32("retries", 0444, hxt->dbg, &hxt->nretries);
+    debugfs_create_u32("grown", 0444, hxt->dbg, &hxt->ngrown);
+    debugfs_create_u32("failed", 0444, hxt->dbg, &hxt->nfailed);
+    debugfs_create_u32("lifted", 0444, hxt->dbg, &hxt->nlifted);
 }
 
 static void hx_touch_cancel_lost(void *data)
@@ -1325,6 +1350,10 @@ static int hx_touch_spi_probe(struct spi_device *spi)
 
     INIT_DELAYED_WORK(&hxt->lost_work, hx_touch_lost_work);
     ret = devm_add_action_or_reset(&spi->dev, hx_touch_cancel_lost, hxt);
+    if(ret)
+        return ret;
+    hx_touch_debugfs_init(hxt);
+    ret = devm_add_action_or_reset(&spi->dev, hx_touch_debugfs_remove, hxt);
     if(ret)
         return ret;
 
