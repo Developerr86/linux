@@ -179,8 +179,8 @@
 		cache-level = <2>;
 		/* the reset latencies iBoot leaves (0x777: 8 cycles each) until the ADT's
 		 * 0x110 is proven here: with <2 2 1> the SFTL failed (EBADMSG), 2026-12-04 */
-		arm,tag-latency = <4 4 2>;
-		arm,data-latency = <4 4 2>;
+		arm,tag-latency = <3 3 1>;
+		arm,data-latency = <3 3 1>;
 		arm,shared-override;
 		arm,full-line-zero-disable;
 		arm,dynamic-clock-gating = <1>;
