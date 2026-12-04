@@ -345,6 +345,13 @@
 				pins = "gpio86", "gpio87", "gpio88", "gpio89";
 				function = "periph";
 			};
+
+			/* I2C2, the motion sensors': the ADT's function-iic_sda and
+			 * function-iic_scl name port 0xa pins 0 and 1. */
+			i2c2_pins: i2c2-pins {
+				pins = "gpio80", "gpio81";
+				function = "periph";
+			};
 		};
 
 		/* SPI1's power-state switch. The pmgr node's device-clocks
@@ -380,6 +387,16 @@
 			reg = <0xf101128 0x4>;
 			clocks = <&uart_clk>;
 			clock-output-names = "uart5_ps";
+		};
+
+		/* I2C2's power-state switch: gate id 0x52 ('R'), whose
+		 * device-clocks entry has power-state index 0x4f. */
+		i2c2_ps: i2c2-ps@f10113c {
+			compatible = "apple,s5l8940x-pmgr-clk-gate";
+			#clock-cells = <0>;
+			reg = <0xf10113c 0x4>;
+			clocks = <&uart_clk>;
+			clock-output-names = "i2c2_ps";
 		};
 
 		/* The second USB complex's power states (the Wi-Fi's EHCI):
@@ -576,6 +593,39 @@
 			headset_switch: headset-switch@3b {
 				compatible = "ti,ts3a8235";
 				reg = <0x3b>;
+			};
+		};
+
+		/*
+		 * ADT /arm-io/i2c2: i2c,s5l8945x, irq 20, clock-gates 0x52, with
+		 * the motion sensors on it: accelerometer,lis331dlh at 0x19,
+		 * gyro,ap3gdl at 0x68 and 0x6a, and als,tsl2581 at 0x39. Only the
+		 * accelerometer has a driver here; it is polled (iio-sensor-proxy),
+		 * so its interrupt pins are not described.
+		 */
+		i2c2: i2c@3400000 {
+			compatible = "apple,s5l8940x-i2c";
+			reg = <0x3400000 0x1000>;
+			clock-frequency = <100000>;
+			interrupts = <20>;
+			clocks = <&i2c2_ps>;
+			clock-names = "i2c";
+			pinctrl-names = "default";
+			pinctrl-0 = <&i2c2_pins>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "okay";
+
+			accelerometer@19 {
+				compatible = "st,lis331dlh-accel";
+				reg = <0x19>;
+				/*
+				 * The ADT's orientation <0x1 0xff00 0x10000>, one
+				 * signed byte per column: x, -y, z.
+				 */
+				mount-matrix = "1", "0", "0",
+					       "0", "-1", "0",
+					       "0", "0", "1";
 			};
 		};
 
